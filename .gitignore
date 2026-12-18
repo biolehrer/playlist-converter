@@ -1,0 +1,15 @@
+# Zugangsdaten – niemals committen
+browser.json
+oauth.json
+.spotify_token.json
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+dist/
+build/

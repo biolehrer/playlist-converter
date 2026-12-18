@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Playlist Converter – Spotify ⇄ YouTube Music</title>
+  <meta name="description" content="Playlists zwischen Spotify und YouTube Music übertragen.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎧</text></svg>">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>Playlist Converter</h1>
+    <button id="settingsBtn" class="icon" type="button" aria-label="Einstellungen">⚙️</button>
+  </header>
+
+  <main>
+    <div id="banner" class="banner" hidden></div>
+
+    <section class="card">
+      <h2><span class="step">1</span> Richtung</h2>
+      <div class="direction" role="radiogroup">
+        <label><input type="radio" name="dir" value="s2y" checked><span><b class="sp">Spotify</b> → <b class="yt">YouTube Music</b></span></label>
+        <label><input type="radio" name="dir" value="y2s"><span><b class="yt">YouTube Music</b> → <b class="sp">Spotify</b></span></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">2</span> Verbinden</h2>
+      <div class="accounts">
+        <button id="spotifyBtn" class="account sp" type="button"><span class="dot"></span><span class="lbl">Spotify verbinden</span></button>
+        <button id="youtubeBtn" class="account yt" type="button"><span class="dot"></span><span class="lbl">YouTube verbinden</span></button>
+      </div>
+      <p class="hint">Beide Konten werden gebraucht: eines zum Lesen, eines zum Anlegen der Playlist. Deine Logins bleiben nur in diesem Browser.</p>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">3</span> Playlist-Link</h2>
+      <form id="loadForm" class="row">
+        <input id="linkInput" type="url" inputmode="url" autocomplete="off" required placeholder="https://open.spotify.com/playlist/…">
+        <button id="loadBtn" class="primary" type="submit">Laden</button>
+      </form>
+      <p id="quotaHint" class="hint"></p>
+    </section>
+
+    <section id="resultCard" class="card" hidden>
+      <div class="result-head">
+        <h2><span class="step">4</span> <span id="plName">Treffer</span></h2>
+        <button id="stopBtn" class="ghost" type="button" hidden>Stopp</button>
+      </div>
+      <div class="progress"><div id="progressBar"></div></div>
+      <p id="status" class="status" aria-live="polite"></p>
+      <div class="filters">
+        <span id="summary"></span>
+        <label class="toggle"><input id="onlyProblems" type="checkbox"> nur unsichere / fehlende</label>
+      </div>
+      <ol id="tracks" class="tracks"></ol>
+    </section>
+
+    <section id="transferCard" class="card" hidden>
+      <h2><span class="step">5</span> Übertragen</h2>
+      <label class="field">Name der neuen Playlist
+        <input id="nameInput" type="text" maxlength="100">
+      </label>
+      <button id="transferBtn" class="primary wide" type="button">Playlist anlegen</button>
+      <p id="transferStatus" class="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <a href="https://github.com/biolehrer/playlist-converter" target="_blank" rel="noopener">Quellcode auf GitHub</a>
+    · Nicht mit Spotify oder YouTube verbunden.
+  </footer>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings">
+      <h2>Einstellungen</h2>
+      <label class="field">Spotify Client ID
+        <input id="spotifyIdInput" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">Google OAuth Client ID
+        <input id="googleIdInput" type="text" autocomplete="off" spellcheck="false" placeholder="….apps.googleusercontent.com">
+      </label>
+      <p class="hint">Redirect-URI für die Spotify-App und „Autorisierte JavaScript-Quelle“ bei Google:<br><code id="redirectInfo"></code></p>
+      <p class="hint">Anleitung im <a href="https://github.com/biolehrer/playlist-converter#einrichtung" target="_blank" rel="noopener">README</a>.</p>
+      <div class="row end">
+        <button id="logoutBtn" class="ghost" type="button">Abmelden &amp; Cache leeren</button>
+        <button class="primary" value="save">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -33,8 +33,14 @@ async function api(path, params) {
     let resp;
     try { resp = await fetch(url); }
     catch { throw new Error("Keine Verbindung zum Server."); }
-    const data = await resp.json().catch(() => ({ error: `Serverfehler ${resp.status}` }));
-    if (resp.ok) return data;
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data) return data;
+    if (!data) {
+      // Kein JSON → die Server-Funktionen fehlen (z. B. GitHub Pages statt Vercel)
+      throw new Error(resp.status === 404
+        ? "Die Server-Funktionen fehlen. Diese Seite muss über Vercel laufen, nicht über GitHub Pages (siehe README)."
+        : `Serverfehler ${resp.status}`);
+    }
     if ((resp.status === 429 || resp.status >= 500) && attempt < 3) { await sleep(2000 * (attempt + 1)); continue; }
     const err = new Error(data.error || `Fehler ${resp.status}`);
     err.status = resp.status;
@@ -278,6 +284,11 @@ $("tracks").addEventListener("change", (e) => {
   invalidateLinks();
   renderSummary();
 });
+
+if (location.hostname.endsWith("github.io")) {
+  banner(`Diese Adresse kann keine Server-Funktionen ausführen, deshalb funktioniert die Suche hier nicht.
+    Die App läuft über Vercel – Anleitung im <a href="https://github.com/biolehrer/playlist-converter#hosting-auf-vercel-kostenlos" target="_blank" rel="noopener">README</a>.`, "warn");
+}
 
 // Link aus der Adresse übernehmen (z. B. per Teilen-Menü: …/?url=<Spotify-Link>)
 const shared = new URLSearchParams(location.search).get("url") || new URLSearchParams(location.search).get("text");

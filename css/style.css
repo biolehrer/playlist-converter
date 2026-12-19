@@ -106,7 +106,7 @@ main { max-width: 760px; margin: 0 auto; padding: 8px 12px 24px; display: grid; 
 .row { display: flex; gap: 8px; }
 .row.end { justify-content: flex-end; flex-wrap: wrap; }
 
-input[type="url"], input[type="text"] {
+input[type="text"] {
   flex: 1; min-width: 0; width: 100%;
   padding: 12px; border-radius: 10px;
   border: 1.5px solid var(--line); background: var(--bg); color: var(--text);
@@ -199,3 +199,28 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   }
   .track .dst { margin-top: 0; }
 }
+
+/* ---- Variante ohne Anmeldung ---- */
+.top { flex-direction: column; align-items: flex-start; gap: 2px; }
+.sub { margin: 0; color: var(--muted); font-size: 0.9rem; }
+
+.howto { margin: 0 0 14px; padding-left: 1.2em; font-size: 0.92rem; display: grid; gap: 6px; }
+.howto li::marker { color: var(--muted); font-weight: 700; }
+
+.field .row { display: flex; gap: 8px; }
+.field input[readonly] { color: var(--muted); }
+
+.parts { display: grid; gap: 8px; margin-top: 12px; }
+.parts:empty { display: none; }
+.part { display: grid; gap: 4px; }
+.btnlink { display: block; text-align: center; text-decoration: none; margin: 0; box-sizing: border-box; }
+.alt { font-size: 0.8rem; color: var(--muted); text-align: center; }
+
+.tag {
+  display: inline-block; font-size: 0.7rem; font-weight: 600; padding: 0 5px; margin-left: 4px;
+  border-radius: 4px; background: var(--line); color: var(--muted); vertical-align: 1px;
+}
+.linkish { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; font-size: inherit; }
+
+/* Lange Listen in eigener Scroll-Box, damit „Speichern“ erreichbar bleibt */
+.tracks { max-height: min(60vh, 640px); overflow-y: auto; overscroll-behavior: contain; margin-right: -6px; padding-right: 6px; }

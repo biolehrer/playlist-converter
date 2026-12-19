@@ -1,83 +1,65 @@
 # 🎧 Playlist Converter
 
-Überträgt Playlists zwischen **Spotify** und **YouTube Music**, direkt im Browser, ohne Installation.
+Überträgt Spotify-Playlists nach **YouTube Music**, ohne Anmeldung und ohne API-Schlüssel.
 
-**👉 https://biolehrer.github.io/playlist-converter/**
-
-1. Richtung wählen (Spotify → YouTube Music oder umgekehrt)
-2. Beide Konten verbinden
-3. Playlist-Link einfügen → **Laden**
-4. Treffer prüfen: grün = sicher, gelb = wahrscheinlich, unsichere Vorschläge sind nicht angehakt
-5. **Playlist anlegen** → landet als neue (private) Playlist in deinem Account
+1. Link einer öffentlichen Spotify-Playlist einfügen → **Laden**
+2. Treffer prüfen: grün = sicher, gelb = wahrscheinlich, rot = nicht gefunden
+3. **Link erstellen** → in YouTube Music öffnen → Warteschlange **speichern**
 
 ## Wie es funktioniert
 
-Spotify und YouTube Music haben getrennte Kataloge, eine direkte Kopie ist daher nicht möglich. Die App liest Titel, Künstler und Länge jedes Songs aus, sucht ihn auf der anderen Plattform und bewertet die Treffer:
+| Schritt | Weg | Login |
+|---|---|---|
+| Playlist lesen | Spotifys Embed-Seite (`open.spotify.com/embed/playlist/…`) | – |
+| Songs suchen | interne Suche von YouTube Music (wie [`ytmusicapi`](https://github.com/sigma67/ytmusicapi)) | – |
+| Playlist anlegen | `youtube.com/watch_videos?video_ids=…` → temporäre Liste, die du in YouTube Music speicherst | nur in deiner YouTube-Music-App |
 
-| Kriterium | Gewicht |
-|---|---|
-| Titel (ohne „Remastered“, „feat.“, „Official Video“ usw.) | 50 % |
-| Künstler | 30 % |
-| Länge (±3 s = voll, ab 30 s Abweichung = 0) | 20 % |
+Die Treffer werden bewertet nach Titel (50 %, ohne „Remastered“, „feat.“, „Official Video“ …), Künstler (30 %) und Länge (20 %). Ab 65 % sind sie automatisch angehakt. Offizielle Songs werden gegenüber Musikvideos leicht bevorzugt. Findet die Song-Suche nichts, sucht die App zusätzlich unter den Videos.
 
-Ab 65 % wird automatisch übernommen. Offizielle YouTube-Music-Songs („Artist – Topic“-Kanäle) werden leicht bevorzugt, damit nicht das Musikvideo statt des Songs landet.
-
-Alles läuft im Browser: Es gibt keinen Server, und Logins und Such-Cache bleiben im `localStorage` deines Browsers.
+Bereits gesuchte Songs merkt sich der Browser (`localStorage`). Ein erneutes Laden derselben Playlist ist also sofort fertig.
 
 ## Grenzen
 
-- **YouTube-Tageslimit:** Die YouTube Data API erlaubt pro Google-Cloud-Projekt etwa **100 Song-Suchen am Tag**. Größere Playlists gehen über mehrere Tage. Gefundene Songs werden gespeichert, also am nächsten Tag einfach denselben Link erneut laden (das Limit setzt sich gegen 9 Uhr deutscher Zeit zurück). Bricht das Hinzufügen ab, bietet ein Banner das Fortsetzen an.
-- **Spotify Personal-Tier:** Neben dir als Besitzer der Spotify-App können bis zu **5 weitere Personen** die App nutzen. Du trägst sie im Spotify-Dashboard unter *User Management* ein. Nur du brauchst Premium.
-- **YouTube → Spotify:** Die Playlist muss öffentlich, „nicht gelistet“ oder deine eigene sein. „Mag ich“ (`LM`) kann die API nicht lesen.
+- **Max. 100 Songs:** Spotifys Embed-Seite liefert nur die ersten 100. Für längere Playlists kannst du optional einen Spotify-App-Zugang hinterlegen (siehe unten).
+- **Max. 50 Songs pro Link:** Größere Playlists werden auf mehrere Links verteilt. Speichere alle Teile in dieselbe Playlist.
+- **Nur öffentliche Playlists:** Private Spotify-Playlists sind ohne Login nicht lesbar.
+- **Inoffiziell:** Suche und Playlist-Link nutzen keine offiziellen Schnittstellen. Ändert YouTube oder Spotify etwas, kann es brechen. Dann bitte ein Issue aufmachen.
 
-## Einrichtung
+## Hosting auf Vercel (kostenlos)
 
-Einmalig nötig, dauert etwa 10 Minuten. Die Client IDs sind **nicht geheim** und dürfen in `js/config.js` stehen. Dann müssen Freunde nichts eintragen.
+GitHub Pages kann keine Server-Funktionen ausführen. Die App braucht aber drei kleine, weil der Browser Spotify und YouTube nicht direkt abfragen darf. Vercel hostet Seite und Funktionen zusammen, auch aus einem privaten Repo.
 
-### 1. Spotify-App
+1. https://vercel.com → **Sign Up** → *Continue with GitHub*
+2. **Add New… → Project** → `playlist-converter` importieren
+3. Framework Preset: **Other**, alles andere leer lassen → **Deploy**
+4. Fertig. Die Adresse lautet etwa `playlist-converter-xyz.vercel.app`. Jeder Push auf `main` aktualisiert sie automatisch.
 
-1. https://developer.spotify.com/dashboard → **Create app**
-2. **Redirect URIs** (beide eintragen):
-   - `https://biolehrer.github.io/playlist-converter/`
-   - `http://127.0.0.1:8000/` (lokales Testen)
-3. **APIs used:** *Web API* ankreuzen → Speichern
-4. **Client ID** kopieren (das Client Secret wird nicht gebraucht, Login per PKCE)
-5. Unter **User Management** dich selbst und ggf. Freunde mit ihrer Spotify-E-Mail eintragen
+### Optional: mehr als 100 Songs
 
-### 2. Google / YouTube
+Mit einer Spotify-App (developer.spotify.com, Besitzer braucht Premium) in Vercel unter **Settings → Environment Variables** eintragen:
 
-1. https://console.cloud.google.com → neues Projekt anlegen, z. B. „Playlist Converter“
-2. **APIs & Dienste → Bibliothek → YouTube Data API v3 → Aktivieren**
-3. **OAuth-Zustimmungsbildschirm** (Google Auth Platform): Typ *Extern*, App-Name eintragen, Status *Testen* lassen. Unter **Zielgruppe → Testnutzer** deine Google-Adresse (und die von Freunden) hinzufügen.
-4. **Clients → Client erstellen → Webanwendung**
-   - **Autorisierte JavaScript-Quellen:** `https://biolehrer.github.io` und `http://127.0.0.1:8000`
-   - Redirect-URIs leer lassen
-5. **Client ID** kopieren (`….apps.googleusercontent.com`)
+```
+SPOTIFY_CLIENT_ID=…
+SPOTIFY_CLIENT_SECRET=…
+```
 
-Beim ersten Google-Login erscheint „Google hat diese App nicht überprüft“. Das ist im Testmodus normal: **Weiter** klicken.
-
-### 3. IDs eintragen
-
-Entweder in der App unter ⚙️ oder dauerhaft in [`js/config.js`](js/config.js).
+Dann liest der Server Playlists über die offizielle API mit einem App-Token. Für die Nutzer ändert sich nichts, sie melden sich weiterhin nicht an. Klappt das bei einer Playlist nicht, nimmt er automatisch wieder die Embed-Seite.
 
 ## Lokal entwickeln
 
 ```bash
-python3 -m http.server 8000 --bind 127.0.0.1
-# → http://127.0.0.1:8000/
-
-node --test tests/*.test.mjs   # Tests für die Matching-Logik
+npm run dev    # → http://127.0.0.1:8000/  (Seite + /api wie auf Vercel)
+npm test       # Matching- und Server-Tests, ohne Netzwerk
 ```
 
 ## Aufbau
 
 ```
-index.html          Oberfläche
-css/style.css       Styling (hell/dunkel, mobil zuerst)
-js/app.js           Ablauf: laden → suchen → prüfen → übertragen
-js/matching.js      Normalisierung und Bewertung von Treffern
-js/spotify.js       Spotify Web API (Stand 12/2026: /items-Endpunkte, PKCE)
-js/youtube.js       YouTube Data API v3 (Google Identity Services)
-js/config.js        Client IDs
-tests/              node:test-Tests
+index.html, css/, js/app.js   Oberfläche: laden → suchen → prüfen → Links
+js/matching.js                Bewertung der Treffer (auch für Tests)
+api/playlist.js               GET /api/playlist?url=…   Spotify-Playlist lesen
+api/search.js                 GET /api/search?q=…&filter=songs|videos
+api/list.js                   GET /api/list?ids=…       YouTube-Music-Link (≤ 50)
+lib/                          Logik der API-Funktionen
+dev-server.mjs                lokaler Server
 ```

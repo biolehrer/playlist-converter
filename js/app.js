@@ -1,44 +1,47 @@
-import { bestMatch, normalizeTitle, THRESHOLD } from "./matching.js";
+import { normalizeTitle, score as scoreOf, THRESHOLD } from "./matching.js";
+import { glide, disclose } from "./anim.js";
+import { EdgeDrop } from "./edge-drop.js";
+import { GlassWindow } from "./glass-window.js";
 
 const $ = (id) => document.getElementById(id);
-const CACHE_KEY = "plconv.cache.v2";
+const CACHE_KEY = "plconv.cache.v3";
+const RECENT_KEY = "plconv.recent.v1";
 const CHUNK = 50; // YouTube nimmt max. 50 Songs pro Link
 const CONCURRENCY = 3;
+const SURE = 0.85; // ab hier gilt ein Treffer als sicher
 
-const state = { playlist: null, rows: [], running: false, stop: false, link: "" };
+const state = { playlist: null, rows: [], link: "", running: false, stop: false, filter: "all", links: null, linkJob: 0 };
 
 // ---------- Hilfen ----------
 
 const esc = (s = "") => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmtTime = (s) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const img = (src) => (src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : "");
+const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { localStorage.removeItem(key); } };
 
-function loadCache() { try { return JSON.parse(localStorage.getItem(CACHE_KEY)) || {}; } catch { return {}; } }
-function saveCache(c) {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(c)); }
-  catch { localStorage.removeItem(CACHE_KEY); } // Speicher voll → Cache verwerfen
-}
-
-function banner(html, kind = "info") {
-  const b = $("banner");
-  if (!html) { b.hidden = true; return; }
-  b.className = `banner ${kind}`;
-  b.innerHTML = html;
-  b.hidden = false;
+let toastTimer = 0;
+function toast(html, kind = "info", ms = 6000) {
+  const t = $("toast");
+  clearTimeout(toastTimer);
+  if (!html) { t.hidden = true; return; }
+  t.className = `glass toast ${kind}`;
+  t.innerHTML = html;
+  t.hidden = false;
+  if (ms) toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 
 async function api(path, params) {
   const url = `/api/${path}?${new URLSearchParams(params)}`;
   for (let attempt = 0; ; attempt++) {
     let resp;
-    try { resp = await fetch(url); }
-    catch { throw new Error("Keine Verbindung zum Server."); }
+    try { resp = await fetch(url); } catch { throw new Error("Keine Verbindung zum Server."); }
     const data = await resp.json().catch(() => null);
     if (resp.ok && data) return data;
     if (!data) {
-      // Kein JSON → die Server-Funktionen fehlen (z. B. GitHub Pages statt Vercel)
       throw new Error(resp.status === 404
-        ? "Die Server-Funktionen fehlen. Diese Seite muss über Vercel laufen, nicht über GitHub Pages (siehe README)."
+        ? "Die Server-Funktionen fehlen. Diese Seite muss über Vercel laufen, nicht über GitHub Pages."
         : `Serverfehler ${resp.status}`);
     }
     if ((resp.status === 429 || resp.status >= 500) && attempt < 3) { await sleep(2000 * (attempt + 1)); continue; }
@@ -48,253 +51,459 @@ async function api(path, params) {
   }
 }
 
-// ---------- Darstellung ----------
+// ---------- Zustand einer Zeile ----------
 
-function rowHtml(r, i) {
-  const s = r.source;
-  const cand = r.match || r.best;
-  let right;
-  if (r.status === "pending") right = `<span class="muted">wartet …</span>`;
-  else if (r.status === "searching") right = `<span class="muted">sucht …</span>`;
-  else if (r.status === "error") right = `<span class="bad">Suche fehlgeschlagen</span>`;
-  else if (!cand) right = `<span class="bad">nicht gefunden</span>`;
-  else {
-    const tag = cand.kind === "video" ? ` <span class="tag">Video</span>` : "";
-    right = `<a href="${esc(cand.url)}" target="_blank" rel="noopener">${esc(cand.title)}</a>
-      <small>${esc(cand.artists.join(", "))} ${fmtTime(cand.durationS)}${tag}</small>`;
-  }
-  const pct = Math.round((r.score || 0) * 100);
-  const cls = !cand ? "none" : r.match ? (r.score >= 0.85 ? "good" : "ok") : "weak";
-  const badge = r.status === "done" && cand ? `<span class="badge ${cls}" title="Übereinstimmung">${pct}%</span>` : "";
-  return `<li class="track ${r.status} ${cls}" data-i="${i}">
-    <input type="checkbox" ${r.checked ? "checked" : ""} ${cand ? "" : "disabled"} aria-label="übernehmen">
-    <div class="src"><b>${esc(s.title)}</b><small>${esc(s.artists.join(", "))} ${fmtTime(s.durationS)}</small></div>
-    <div class="dst">${right}</div>${badge}</li>`;
+const picked = (r) => (r.pick == null ? null : r.cands[r.pick]);
+function kindOf(r) {
+  if (r.status !== "done") return r.status; // pending, searching, error
+  const c = picked(r);
+  if (!c) return "missing";
+  return c.s >= SURE || r.confirmed ? "ok" : "unsure";
 }
 
-function renderTracks() {
-  const only = $("onlyProblems").checked;
-  $("tracks").innerHTML = state.rows.map((r, i) => (only && r.match && r.score >= 0.85 ? "" : rowHtml(r, i))).join("");
-  renderSummary();
+// ---------- Coverwand ----------
+
+const PALETTE = [["#F2C14E", "#1B3A6B"], ["#E8553D", "#F7E3C4"], ["#1ED760", "#0B2B1A"], ["#7A5CFF", "#FFD1E8"], ["#0F6E66", "#F0B429"], ["#FF3B5C", "#2A0E1A"], ["#E9E4D8", "#C0392B"], ["#2B59C3", "#9BE7FF"], ["#15171C", "#E8E8E8"], ["#F28C28", "#4A1E5A"], ["#B8E986", "#20442A"], ["#D9C5F6", "#3B2A63"]];
+const SHAPES = [
+  (b) => `radial-gradient(circle at 62% 38%, ${b} 0 26%, transparent 27%)`,
+  (b) => `repeating-linear-gradient(135deg, ${b} 0 7px, transparent 7px 16px)`,
+  (b) => `linear-gradient(180deg, transparent 56%, ${b} 56%)`,
+  (b) => `radial-gradient(circle, transparent 0 20%, ${b} 21% 33%, transparent 34%)`,
+  (b) => `radial-gradient(circle at 50% 100%, ${b} 0 42%, transparent 43%)`,
+  (b) => `linear-gradient(90deg, ${b} 0 30%, transparent 30%)`,
+];
+const artCover = (i) => { const [a, b] = PALETTE[(i * 5) % PALETTE.length]; return `${SHAPES[(i * 7 + 3) % SHAPES.length](b)}, ${a}`; };
+
+let wallTiles = [];
+function drawStartWall() {
+  const wall = $("wall");
+  const cols = Math.max(4, Math.ceil((innerWidth * 1.2) / 150));
+  wall.style.setProperty("--cols", cols);
+  const covers = load(RECENT_KEY, []).flatMap((r) => r.covers || []);
+  wall.innerHTML = Array.from({ length: cols * 8 }, (_, i) => {
+    const c = covers.length ? covers[i % covers.length] : null;
+    return c ? `<div class="tile">${img(c)}</div>` : `<div class="tile" style="background:${artCover(i)}"></div>`;
+  }).join("");
+  wallTiles = [];
+}
+
+function drawRunWall() {
+  const wall = $("wall");
+  const n = state.rows.length;
+  const W = innerWidth - 12;
+  const H = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--wall-h")) / 100 * innerHeight || 360;
+  let cols = Math.max(4, Math.ceil(Math.sqrt((n * W) / H)));
+  while (cols < 24 && Math.ceil(n / cols) * (W / cols) > H + W / cols) cols++;
+  wall.style.setProperty("--cols", cols);
+  wall.innerHTML = state.rows.map(() => `<div class="tile"></div>`).join("");
+  wallTiles = [...wall.children];
+  state.rows.forEach((_, i) => updateTile(i));
+}
+
+function updateTile(i) {
+  const t = wallTiles[i];
+  if (!t) return;
+  const r = state.rows[i];
+  const k = kindOf(r);
+  const c = picked(r);
+  t.className = `tile ${k === "ok" || k === "unsure" ? "found" : k}`;
+  const src = c?.cover || "";
+  if (src && t.dataset.src !== src) {
+    t.dataset.src = src;
+    t.innerHTML = img(src);
+    t.firstChild?.animate?.([{ opacity: 0, transform: "scale(0.6)" }, { opacity: 1, transform: "scale(1)" }], { duration: 420, easing: "cubic-bezier(0.2, 0.9, 0.3, 1.2)" });
+  } else if (!src && t.dataset.src) {
+    delete t.dataset.src;
+    t.innerHTML = "";
+  }
+}
+
+// ---------- Liste ----------
+
+function rowHtml(r, i) {
+  const k = kindOf(r);
+  const c = picked(r) || r.cands[0];
+  const meta = `${esc(r.source.artists.join(", "))}${r.source.durationS ? ` · ${fmtTime(r.source.durationS)}` : ""}`;
+  const score = {
+    pending: `<span class="score wait">wartet</span>`,
+    searching: `<span class="score wait">sucht …</span>`,
+    error: `<span class="score bad">Fehler</span>`,
+    missing: `<span class="score bad">fehlt</span>`,
+    ok: `<span class="score good">${Math.round((picked(r)?.s || 1) * 100)} %</span>`,
+    unsure: `<span class="score warn">${Math.round((picked(r)?.s || 0) * 100)} %</span>`,
+  }[k];
+  const tag = picked(r)?.kind === "video" ? `<span class="tag">Video</span>` : "";
+  return `<li data-i="${i}"><button class="row" type="button" ${k === "pending" || k === "searching" ? "disabled" : ""} aria-label="${esc(r.source.title)}: Treffer ansehen">
+    <span class="cov">${k === "missing" ? "" : img(c?.cover)}</span>
+    <span class="txt"><b>${esc(r.source.title)}</b><small>${meta}${tag}</small></span>${score}</button></li>`;
+}
+
+const visible = (r) => state.filter === "all" || kindOf(r) === state.filter;
+
+function renderList() {
+  const html = state.rows.map((r, i) => (visible(r) ? rowHtml(r, i) : "")).join("");
+  $("tracks").innerHTML = html;
+  $("emptyNote").hidden = !!html || state.running;
+  renderCounts();
 }
 
 function updateRow(i) {
   const li = $("tracks").querySelector(`li[data-i="${i}"]`);
-  if (li) li.outerHTML = rowHtml(state.rows[i], i);
-  renderSummary();
+  const r = state.rows[i];
+  if (li && visible(r)) li.outerHTML = rowHtml(r, i);
+  else if (li || visible(r)) renderList();
+  updateTile(i);
+  renderCounts();
 }
 
-function chosen() {
-  return state.rows.filter((r) => r.checked).map((r) => r.match || r.best);
-}
-
-function renderSummary() {
-  const done = state.rows.filter((r) => r.status === "done" || r.status === "error").length;
-  const found = state.rows.filter((r) => r.match).length;
-  const unsure = state.rows.filter((r) => !r.match && r.best).length;
-  const n = chosen().length;
-  $("summary").textContent = `${found} gefunden · ${unsure} unsicher · ${n} ausgewählt`;
-  $("progressBar").style.width = state.rows.length ? `${(100 * done) / state.rows.length}%` : "0";
-  $("saveCard").hidden = !(done > 0 && !state.running);
-  $("makeLinksBtn").disabled = n === 0;
-  const parts = Math.ceil(n / CHUNK);
-  $("makeLinksBtn").textContent = parts > 1 ? `${parts} Links erstellen (je max. ${CHUNK} Songs)` : "Link erstellen";
-  $("multiHint").hidden = parts < 2;
-}
-
-function invalidateLinks() { $("parts").innerHTML = ""; $("makeLinksBtn").hidden = false; }
-
-// ---------- Ablauf ----------
-
-async function findMatch(source) {
-  const q = `${source.artists[0] || ""} ${normalizeTitle(source.title)}`.trim();
-  let cands = await api("search", { q, filter: "songs" });
-  let result = bestMatch(source, cands);
-  if (!result.match) {
-    // Manche Songs gibt es nur als Video (Live-Mitschnitte, Remixe, ältere Uploads)
-    const videos = await api("search", { q, filter: "videos" });
-    cands = [...cands, ...videos.filter((v) => !cands.some((c) => c.id === v.id))];
-    result = bestMatch(source, cands);
+function renderCounts() {
+  const rows = state.rows;
+  const done = rows.filter((r) => r.status === "done" || r.status === "error").length;
+  const found = rows.filter((r) => picked(r)).length;
+  const unsure = rows.filter((r) => kindOf(r) === "unsure").length;
+  const missing = rows.filter((r) => kindOf(r) === "missing").length;
+  $("foundN").textContent = found;
+  $("totalN").textContent = `/ ${rows.length}`;
+  $("nUnsure").textContent = unsure ? `· ${unsure}` : "";
+  $("nMissing").textContent = missing ? `· ${missing}` : "";
+  const finished = !state.running && done === rows.length && rows.length > 0;
+  $("statusText").textContent = state.running ? "gefunden · sucht weiter" : done < rows.length ? "angehalten" : "";
+  document.querySelector(".count").hidden = finished;
+  $("doneTitle").hidden = !finished;
+  $("doneText").hidden = !finished;
+  $("howto").hidden = !finished || found === 0;
+  if (finished) {
+    $("doneTitle").innerHTML = found === rows.length ? `Alle ${rows.length} Songs<br>gefunden.` : `${found} von ${rows.length} Songs<br>gefunden.`;
+    $("doneText").textContent = unsure
+      ? `${unsure} ${unsure === 1 ? "Treffer ist" : "Treffer sind"} unsicher – antippen zum Prüfen.`
+      : missing ? `${missing} ${missing === 1 ? "Song fehlt" : "Songs fehlen"}. Antippen, um es selbst zu versuchen.` : "Bereit für YouTube Music.";
   }
-  return result;
+}
+
+// ---------- Suche ----------
+
+async function findCands(source) {
+  const q = `${source.artists[0] || ""} ${normalizeTitle(source.title)}`.trim();
+  const rank = (list) => list.map((c) => ({ ...c, s: scoreOf(source, c) })).sort((a, b) => b.s - a.s);
+  let cands = rank(await api("search", { q, filter: "songs" }));
+  if (!cands.length || cands[0].s < THRESHOLD) {
+    // manche Songs gibt es nur als Video (Live-Mitschnitte, Remixe, ältere Uploads)
+    const videos = await api("search", { q, filter: "videos" });
+    cands = rank([...cands, ...videos.filter((v) => !cands.some((c) => c.id === v.id))]);
+  }
+  return cands.filter((c) => c.s >= 0.3).slice(0, 4);
+}
+
+function setMode(mode) {
+  document.body.dataset.mode = mode;
+  $("start").hidden = mode !== "start";
+  $("run").hidden = mode !== "run";
+  if (mode === "start") { drop.set(null); drawStartWall(); renderRecent(); }
+  scrollTo({ top: 0 });
 }
 
 async function loadPlaylist(link) {
-  banner("");
-  invalidateLinks();
-  $("resultCard").hidden = false;
-  $("saveCard").hidden = true;
+  toast("");
+  setMode("run");
+  state.links = null;
+  drop.set(null);
+  $("plTitle").textContent = "Lese Playlist …";
+  $("plCount").textContent = "";
+  state.rows = [];
   $("tracks").innerHTML = "";
-  $("plName").textContent = "Playlist";
-  $("status").textContent = "Lese Spotify-Playlist …";
-  $("progressBar").style.width = "0";
+  renderCounts();
+  $("statusText").textContent = "lese Spotify-Playlist …";
   const pl = await api("playlist", { url: link });
   if (!pl.tracks.length) throw new Error("Die Playlist ist leer oder enthält nur Podcasts.");
   state.playlist = pl;
   state.link = link;
-  state.rows = pl.tracks.map((s) => ({ source: s, match: null, best: null, score: 0, status: "pending", checked: false }));
-  $("plName").textContent = `${pl.name} (${pl.tracks.length} Songs)`;
-  $("nameInput").value = pl.name;
+  state.rows = pl.tracks.map((s) => ({ source: s, cands: [], pick: null, status: "pending", confirmed: false }));
+  $("plTitle").textContent = pl.name;
+  $("plCount").textContent = pl.tracks.length;
+  document.title = `${pl.name} · Playlist Converter`;
   const notes = [];
-  if (pl.truncated) notes.push("Spotify gibt ohne Anmeldung nur die <b>ersten 100 Songs</b> heraus – längere Playlists werden abgeschnitten.");
+  if (pl.truncated) notes.push("Spotify gibt ohne Anmeldung nur die <b>ersten 100 Songs</b> heraus.");
   if (pl.skipped) notes.push(`${pl.skipped} Einträge übersprungen (Podcasts oder lokale Dateien).`);
-  if (notes.length) banner(notes.join("<br>"), pl.truncated ? "warn" : "info");
-  renderTracks();
+  if (notes.length) toast(notes.join("<br>"), "info", 8000);
+  drawRunWall();
+  renderList();
   await matchAll();
 }
 
 async function matchAll() {
-  const cache = loadCache();
+  const cache = load(CACHE_KEY, {});
   state.running = true;
   state.stop = false;
-  $("stopBtn").hidden = false;
-  $("saveCard").hidden = true;
-  let next = 0, finished = 0;
+  renderCounts();
+  let next = 0;
   const total = state.rows.length;
-
   async function worker() {
     while (!state.stop) {
       const i = next++;
       if (i >= total) return;
       const r = state.rows[i];
-      if (r.status === "done") { finished++; continue; }
+      if (r.status === "done") continue;
       const key = r.source.id || `${r.source.artists[0]}|${r.source.title}`;
       if (cache[key]) {
-        Object.assign(r, cache[key], { status: "done", checked: !!cache[key].match });
+        Object.assign(r, cache[key], { status: "done" });
       } else {
         r.status = "searching";
         updateRow(i);
         try {
-          const { match, best, score } = await findMatch(r.source);
-          Object.assign(r, { match, best, score, status: "done", checked: !!match });
-          cache[key] = { match, best, score };
-          saveCache(cache);
+          r.cands = await findCands(r.source);
+          r.pick = r.cands[0] && r.cands[0].s >= THRESHOLD ? 0 : null;
+          r.status = "done";
+          cache[key] = { cands: r.cands, pick: r.pick, confirmed: false };
+          save(CACHE_KEY, trimCache(cache));
         } catch (err) {
           r.status = "error";
           r.error = err.message;
           if (err.status === 429) state.stop = true;
         }
       }
-      finished++;
       updateRow(i);
-      $("status").textContent = `Suche in YouTube Music … ${finished} / ${total}`;
     }
   }
-
   try {
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    const failed = state.rows.filter((r) => r.status === "error");
-    const open = state.rows.filter((r) => r.status === "pending" || r.status === "searching");
-    open.forEach((r) => { r.status = "pending"; });
-    if (failed.length) {
-      banner(`${failed.length} Suchen sind fehlgeschlagen (${esc(failed[0].error)}). „Laden“ versucht sie erneut.`, "warn");
-    }
-    $("status").textContent = open.length || failed.length
-      ? `Angehalten – ${open.length + failed.length} Songs offen. „Laden“ setzt fort.`
-      : "Fertig. Prüfe gelb und rot markierte Treffer – anhaken, was mit soll.";
   } finally {
     state.running = false;
-    $("stopBtn").hidden = true;
-    renderTracks();
+    state.rows.forEach((r) => { if (r.status === "searching") r.status = "pending"; });
+    const failed = state.rows.filter((r) => r.status === "error");
+    if (failed.length) toast(`${failed.length} Suchen sind fehlgeschlagen (${esc(failed[0].error)}). Antippen der Zeile versucht es erneut.`, "error", 9000);
+    renderList();
+    state.rows.forEach((_, i) => updateTile(i));
+    remember();
+    refreshLinks();
   }
 }
 
-async function makeLinks() {
-  const tracks = chosen();
-  const parts = [];
-  for (let i = 0; i < tracks.length; i += CHUNK) parts.push(tracks.slice(i, i + CHUNK));
-  $("makeLinksBtn").disabled = true;
-  $("parts").innerHTML = `<p class="status">Erstelle ${parts.length > 1 ? "Links" : "Link"} …</p>`;
-  try {
-    const links = [];
-    for (const part of parts) links.push(await api("list", { ids: part.map((t) => t.id).join(",") }));
-    let from = 1;
-    $("parts").innerHTML = links.map((l, i) => {
-      const to = from + parts[i].length - 1;
-      const label = parts.length > 1 ? `Teil ${i + 1} öffnen · Songs ${from}–${to}` : `In YouTube Music öffnen · ${parts[i].length} Songs`;
-      from = to + 1;
-      const alt = l.listId ? `<a class="alt" href="${esc(l.fallback)}" target="_blank" rel="noopener">über youtube.com</a>` : "";
-      return `<div class="part"><a class="primary wide btnlink" href="${esc(l.url)}" target="_blank" rel="noopener">▶ ${esc(label)}</a>${alt}</div>`;
-    }).join("");
-    $("makeLinksBtn").hidden = true;
-  } catch (err) {
-    $("parts").innerHTML = "";
-    banner(esc(err.message), "error");
-  } finally {
-    $("makeLinksBtn").disabled = false;
-  }
+function trimCache(cache) {
+  const keys = Object.keys(cache);
+  if (keys.length > 3000) keys.slice(0, keys.length - 3000).forEach((k) => delete cache[k]);
+  return cache;
 }
 
-async function copy(text, btn) {
-  try {
-    await navigator.clipboard.writeText(text);
-    const old = btn.textContent;
-    btn.textContent = "Kopiert ✓";
-    setTimeout(() => { btn.textContent = old; }, 1500);
-  } catch {
-    banner("Kopieren nicht erlaubt – bitte manuell markieren.", "warn");
-  }
+function storeRow(r) {
+  const cache = load(CACHE_KEY, {});
+  const key = r.source.id || `${r.source.artists[0]}|${r.source.title}`;
+  cache[key] = { cands: r.cands, pick: r.pick, confirmed: r.confirmed };
+  save(CACHE_KEY, cache);
 }
 
-// ---------- Ereignisse ----------
+// ---------- Zuletzt ----------
 
-$("loadForm").onsubmit = async (e) => {
-  e.preventDefault();
-  if (state.running) return;
-  // Auch eingefügten Teilen-Text wie "Hör mal: https://open.spotify.com/playlist/…" akzeptieren
-  const raw = $("linkInput").value.trim();
-  const link = (raw.match(/\S*playlist[/:][A-Za-z0-9]{22}\S*/) || [raw])[0];
-  $("linkInput").value = link;
-  if (!/playlist[/:][A-Za-z0-9]{22}/.test(link)) {
-    banner("Das sieht nicht nach einem Spotify-Playlist-Link aus (open.spotify.com/playlist/…).", "error");
-    return;
-  }
-  $("loadBtn").disabled = true;
-  try {
-    const resume = state.link === link && state.rows.some((r) => r.status !== "done");
-    if (resume) {
-      state.rows.forEach((r) => { if (r.status === "error") r.status = "pending"; });
-      banner("");
-      await matchAll();
-    } else {
-      await loadPlaylist(link);
+function remember() {
+  const pl = state.playlist;
+  if (!pl) return;
+  const found = state.rows.filter((r) => picked(r));
+  const entry = { link: state.link, name: pl.name, n: state.rows.length, found: found.length, cover: pl.cover || found[0] && picked(found[0]).cover, covers: found.slice(0, 32).map((r) => picked(r).cover).filter(Boolean) };
+  const list = load(RECENT_KEY, []).filter((e) => e.link !== state.link);
+  save(RECENT_KEY, [entry, ...list].slice(0, 4));
+}
+
+function renderRecent() {
+  const list = load(RECENT_KEY, []);
+  $("recent").innerHTML = list.slice(0, 2).map((e, i) => `<li><button type="button" data-recent="${i}">
+    <span class="cov">${img(e.cover)}</span>
+    <span class="txt"><b>${esc(e.name)}</b><small>Zuletzt · ${e.found} von ${e.n} Songs</small></span>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--dim)"><path d="M9 6l6 6-6 6"/></svg></button></li>`).join("");
+}
+
+// ---------- Links und Randtropfen ----------
+
+const PLAY = `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>`;
+let linkTimer = 0;
+
+function refreshLinks() {
+  clearTimeout(linkTimer);
+  state.links = null;
+  const done = state.rows.length && !state.running && state.rows.every((r) => r.status === "done" || r.status === "error");
+  const ids = state.rows.map(picked).filter(Boolean).map((c) => c.id);
+  if (!done || !ids.length) { drop.set(null); return; }
+  const job = ++state.linkJob;
+  linkTimer = setTimeout(async () => {
+    try {
+      const parts = [];
+      for (let i = 0; i < ids.length; i += CHUNK) parts.push(ids.slice(i, i + CHUNK));
+      const links = [];
+      for (const p of parts) links.push(await api("list", { ids: p.join(",") }));
+      if (job !== state.linkJob) return;
+      state.links = links.map((l, i) => ({ ...l, n: parts[i].length }));
+      state.next = 0;
+      $("howtoParts").hidden = links.length < 2;
+      showDrop();
+    } catch (err) {
+      if (job === state.linkJob) toast(esc(err.message), "error");
     }
+  }, 250);
+}
+
+function showDrop() {
+  const links = state.links;
+  if (!links?.length) return drop.set(null);
+  const i = state.next % links.length;
+  const many = links.length > 1;
+  const label = many ? `Teil ${i + 1} von ${links.length} öffnen` : "In YouTube Music öffnen";
+  drop.set({
+    html: `${PLAY}<span>${label}</span>${many ? `<small>${links[i].n} Songs</small>` : ""}`,
+    label: `${label} (${links[i].n} Songs)`,
+    href: links[i].url,
+    again: !many,
+    onTap: () => {
+      navigator.clipboard?.writeText(state.playlist?.name || "").catch(() => {});
+      if (many) { state.next = i + 1; showDrop(); }
+    },
+  });
+}
+
+// ---------- Treffer-Fenster ----------
+
+function fillWindow(win, r, i) {
+  let sel = r.pick ?? (r.cands.length ? 0 : null);
+  const src = r.source;
+  const opts = r.cands.map((c, k) => `<button class="opt" type="button" role="radio" aria-checked="${k === sel}" data-k="${k}" ${k === (sel ?? 0) ? "data-autofocus" : ""}>
+      <span class="cov">${img(c.cover)}</span>
+      <span class="txt"><b>${esc(c.title)}</b><small>${c.kind === "video" ? "Video" : "Song"} · ${esc(c.artists.join(", "))}${c.durationS ? ` · ${fmtTime(c.durationS)}` : ""}</small></span>
+      <span class="score ${c.s >= SURE ? "good" : c.s >= THRESHOLD ? "warn" : "bad"}">${Math.round(c.s * 100)} %</span></button>`).join("");
+  const q = encodeURIComponent(`${src.artists[0] || ""} ${src.title}`);
+  win.innerHTML = `<div class="alt-src"><span class="cov">${img(picked(r)?.cover || r.cands[0]?.cover)}</span>
+      <div><div class="kicker">SPOTIFY</div><h2 id="altTitle">${esc(src.title)}</h2><p>${esc(src.artists.join(", "))}${src.durationS ? ` · ${fmtTime(src.durationS)}` : ""}</p></div></div>
+    ${r.status === "error" ? `<p class="alt-none">Die Suche ist fehlgeschlagen. <button class="chip" type="button" data-retry>Erneut suchen</button></p>` : ""}
+    ${r.cands.length ? `<div class="opts" role="radiogroup" aria-label="Treffer in YouTube Music">${opts}</div>` : r.status !== "error" ? `<p class="alt-none">Kein passender Treffer gefunden. <a href="https://music.youtube.com/search?q=${q}" target="_blank" rel="noopener">In YouTube Music suchen</a></p>` : ""}
+    <div class="alt-actions"><button class="skip" type="button" data-skip>Weglassen</button><button class="take" type="button" data-take ${r.cands.length ? "" : "disabled"}>Übernehmen</button></div>`;
+  win.onclick = async (e) => {
+    const opt = e.target.closest(".opt");
+    if (opt) {
+      sel = Number(opt.dataset.k);
+      win.querySelectorAll(".opt").forEach((o) => o.setAttribute("aria-checked", String(o === opt)));
+      return;
+    }
+    if (e.target.closest("[data-take]")) choose(i, sel);
+    else if (e.target.closest("[data-skip]")) choose(i, null);
+    else if (e.target.closest("[data-retry]")) { await glass.close(); retry(i); }
+  };
+}
+
+async function choose(i, pick) {
+  const r = state.rows[i];
+  r.pick = pick;
+  r.confirmed = true;
+  storeRow(r);
+  await glass.close();
+  updateRow(i);
+  remember();
+  refreshLinks();
+}
+
+async function retry(i) {
+  const r = state.rows[i];
+  r.status = "searching";
+  updateRow(i);
+  try {
+    r.cands = await findCands(r.source);
+    r.pick = r.cands[0] && r.cands[0].s >= THRESHOLD ? 0 : null;
+    r.status = "done";
+    storeRow(r);
   } catch (err) {
-    banner(esc(err.message), "error");
-    if (!state.rows.length) $("resultCard").hidden = true;
-    $("status").textContent = "";
+    r.status = "error";
+    r.error = err.message;
+    toast(esc(err.message), "error");
+  }
+  updateRow(i);
+  refreshLinks();
+}
+
+// ---------- Start ----------
+
+const drop = new EdgeDrop($("dropHost"), { height: 60, gap: 16, bottom: 22 });
+const glass = new GlassWindow($("altWin"), { layer: $("genie"), scrim: $("scrim") });
+glide($("filter"));
+disclose($("howto"));
+
+function extractLink(text) {
+  const m = String(text || "").match(/\S*playlist[/:][A-Za-z0-9]{22}\S*/);
+  return m ? m[0] : null;
+}
+
+async function start(link) {
+  if (state.running) { state.stop = true; await sleep(50); }
+  $("loadBtn").disabled = true;
+  history.pushState({ run: true }, "", `?url=${encodeURIComponent(link)}`);
+  try {
+    await loadPlaylist(link);
+  } catch (err) {
+    toast(esc(err.message), "error");
+    if (!state.rows.length) { history.replaceState(null, "", "./"); setMode("start"); }
   } finally {
     $("loadBtn").disabled = false;
   }
+}
+
+$("loadForm").onsubmit = (e) => {
+  e.preventDefault();
+  const link = extractLink($("linkInput").value);
+  if (!link) return toast("Das sieht nicht nach einem Spotify-Playlist-Link aus (open.spotify.com/playlist/…).", "error");
+  $("linkInput").value = link;
+  start(link);
 };
 
-$("stopBtn").onclick = () => { state.stop = true; };
-$("onlyProblems").onchange = renderTracks;
-$("makeLinksBtn").onclick = makeLinks;
-$("copyNameBtn").onclick = (e) => copy($("nameInput").value, e.currentTarget);
-$("copyListBtn").onclick = (e) => copy(
-  chosen().map((t) => `${t.artists.join(", ")} – ${t.title}\n${t.url}`).join("\n\n"),
-  e.currentTarget,
-);
+$("pasteBtn").onclick = async () => {
+  try {
+    const link = extractLink(await navigator.clipboard.readText());
+    if (link) { $("linkInput").value = link; start(link); }
+    else toast("In der Zwischenablage ist kein Spotify-Playlist-Link.");
+  } catch {
+    $("linkInput").focus();
+    toast("Einfügen nicht erlaubt – lange ins Feld tippen und „Einfügen“ wählen.");
+  }
+};
 
-$("tracks").addEventListener("change", (e) => {
-  const li = e.target.closest("li[data-i]");
-  if (!li) return;
-  state.rows[Number(li.dataset.i)].checked = e.target.checked;
-  invalidateLinks();
-  renderSummary();
+$("recent").onclick = (e) => {
+  const b = e.target.closest("[data-recent]");
+  if (b) start(load(RECENT_KEY, [])[Number(b.dataset.recent)].link);
+};
+
+$("backBtn").onclick = () => history.back();
+addEventListener("popstate", () => {
+  if (!new URLSearchParams(location.search).get("url")) { state.stop = true; glass.close(); setMode("start"); }
+});
+
+$("filter").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-filter]");
+  if (!b) return;
+  state.filter = b.dataset.filter;
+  $("filter").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  renderList();
+});
+
+$("tracks").addEventListener("click", (e) => {
+  const b = e.target.closest(".row");
+  if (!b || b.disabled) return;
+  const i = Number(b.closest("li").dataset.i);
+  glass.open(b, (win) => fillWindow(win, state.rows[i], i));
+});
+$("scrim").onclick = () => glass.close();
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("altWin").hidden) glass.close(); });
+
+$("copyListBtn").onclick = async (e) => {
+  const text = state.rows.map(picked).filter(Boolean).map((t) => `${t.artists.join(", ")} – ${t.title}\n${t.url}`).join("\n\n");
+  try { await navigator.clipboard.writeText(text); e.target.textContent = "Kopiert ✓"; setTimeout(() => (e.target.textContent = "Songliste kopieren"), 1500); }
+  catch { toast("Kopieren nicht erlaubt."); }
+};
+
+let resizeTimer = 0;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => (document.body.dataset.mode === "run" ? drawRunWall() : drawStartWall()), 150);
 });
 
 if (location.hostname.endsWith("github.io")) {
-  banner(`Diese Adresse kann keine Server-Funktionen ausführen, deshalb funktioniert die Suche hier nicht.
-    Die App läuft über Vercel – Anleitung im <a href="https://github.com/biolehrer/playlist-converter#hosting-auf-vercel-kostenlos" target="_blank" rel="noopener">README</a>.`, "warn");
+  toast(`Diese Adresse kann keine Server-Funktionen ausführen. Die App läuft unter <a href="https://playlist-converter-bio.vercel.app">playlist-converter-bio.vercel.app</a>.`, "error", 0);
 }
 
-// Link aus der Adresse übernehmen (z. B. per Teilen-Menü: …/?url=<Spotify-Link>)
-const shared = new URLSearchParams(location.search).get("url") || new URLSearchParams(location.search).get("text");
-if (shared) {
-  const m = shared.match(/https:\/\/open\.spotify\.com\/\S*playlist\/[A-Za-z0-9]{22}\S*/);
-  if (m) { $("linkInput").value = m[0]; $("loadForm").requestSubmit(); }
-}
-
-export { THRESHOLD };
+// Link aus der Adresse (Teilen-Menü: …/?url=<Spotify-Link> oder ?text=…)
+const params = new URLSearchParams(location.search);
+const shared = extractLink(params.get("url") || params.get("text"));
+setMode("start");
+if (shared) { $("linkInput").value = shared; history.replaceState(null, "", "./"); start(shared); }

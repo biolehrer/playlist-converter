@@ -5,7 +5,13 @@
   "description": "Spotify-Playlists ohne Anmeldung nach YouTube Music übertragen",
   "scripts": {
     "dev": "node dev-server.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "build:anim": "esbuild anim/index.ts --bundle --format=esm --minify --target=es2020 --outfile=js/anim.js"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
 }

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parsePlaylistId, parseEmbedHtml, getPlaylist } from "../lib/spotify-public.js";
-import { parseSearchResponse, search, makeListLink, PARAMS } from "../lib/ytmusic-public.js";
+import { parseSearchResponse, search, makeListLink, coverOf, PARAMS } from "../lib/ytmusic-public.js";
 
 const PID = "37i9dQZF1DXcBWIGoYBM5M";
 const entity = {
@@ -110,6 +110,7 @@ test("parseSearchResponse: Songs, Videos, Künstler/Alben/Dauer, Künstler-Zeile
   assert.equal(r.length, 3);
   assert.deepEqual(r[0], {
     title: "Blinding Lights", artists: ["The Weeknd"], album: "After Hours", durationS: 200,
+    cover: "https://i.ytimg.com/vi/4NRXx6U8ABQ/mqdefault.jpg",
     id: "4NRXx6U8ABQ", url: "https://music.youtube.com/watch?v=4NRXx6U8ABQ", preferred: true, kind: "song",
   });
   assert.deepEqual(r[1].artists, ["The Weeknd"]); // "Video" und Aufrufe übersprungen
@@ -146,4 +147,16 @@ test("makeListLink: liest TLGG-Liste aus der Weiterleitung", async () => {
   assert.match(fb.url, /watch_videos/);
   await assert.rejects(makeListLink(Array.from({ length: 51 }, (_, i) => `a${String(i).padStart(10, "0")}`)), /Maximal 50/);
   await assert.rejects(makeListLink(["<script>"]), (e) => e.status === 400);
+});
+
+test("coverOf: YouTube-Music-Bild hochskaliert, sonst Videobild", () => {
+  const r = { thumbnail: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: "https://lh3.googleusercontent.com/abc=w60-h60-l90-rj" }] } } } };
+  assert.equal(coverOf(r, "x"), "https://lh3.googleusercontent.com/abc=w240-h240-l90-rj");
+  assert.equal(coverOf({}, "4NRXx6U8ABQ"), "https://i.ytimg.com/vi/4NRXx6U8ABQ/mqdefault.jpg");
+});
+
+test("Embed liefert das Playlist-Cover (größtes Bild)", async () => {
+  const e = { ...entity, coverArt: { sources: [{ url: "klein", width: 60 }, { url: "gross", width: 640 }] } };
+  const pl = await getPlaylist(PID, { fetch: fakeFetch([["/embed/", async () => new Response(nextHtml(e))]]) });
+  assert.equal(pl.cover, "gross");
 });

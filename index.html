@@ -2,65 +2,100 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Playlist Converter – Spotify → YouTube Music</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07080A">
+  <title>Playlist Converter · Spotify → YouTube Music</title>
   <meta name="description" content="Spotify-Playlists ohne Anmeldung nach YouTube Music übertragen.">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎧</text></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 18'><circle cx='9' cy='9' r='8' fill='%231ED760'/><circle cx='17' cy='9' r='8' fill='%23FF3B5C' fill-opacity='.92'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/style.css">
   <script type="module" src="js/app.js"></script>
 </head>
-<body>
-  <header class="top">
-    <h1>Playlist Converter</h1>
-    <p class="sub"><b class="sp">Spotify</b> → <b class="yt">YouTube Music</b> · ohne Anmeldung</p>
+<body data-mode="start">
+  <div id="wall" class="wall" aria-hidden="true"></div>
+  <div class="wall-shade" aria-hidden="true"></div>
+
+  <header class="bar">
+    <div class="bar-start">
+      <a class="glass pill brand" href="./">
+        <svg width="26" height="18" viewBox="0 0 26 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="#1ED760"/><circle cx="17" cy="9" r="8" fill="#FF3B5C" fill-opacity="0.92"/></svg>
+        Playlist Converter
+      </a>
+      <a class="glass round" href="https://github.com/biolehrer/playlist-converter" target="_blank" rel="noopener" aria-label="Quellcode auf GitHub">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 18l6-6-6-6"/><path d="M8 6l-6 6 6 6"/></svg>
+      </a>
+    </div>
+    <div class="bar-run">
+      <button id="backBtn" class="glass round" type="button" aria-label="Zurück zum Start">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <div class="glass pill title"><span id="plTitle">Playlist</span><span id="plCount" class="dim"></span></div>
+    </div>
   </header>
 
   <main>
-    <div id="banner" class="banner" hidden></div>
-
-    <section class="card">
-      <h2><span class="step">1</span> Spotify-Playlist-Link</h2>
-      <form id="loadForm" class="row">
-        <input id="linkInput" type="text" inputmode="url" autocomplete="off" spellcheck="false" required
-               placeholder="https://open.spotify.com/playlist/…">
-        <button id="loadBtn" class="primary" type="submit">Laden</button>
+    <section id="start" class="start">
+      <div class="hero">
+        <h1>Von Spotify<br><span class="dim">nach</span> YouTube Music.</h1>
+        <p>Link rein. Jeder Song wird gesucht, du prüfst, ein Tipp speichert. Ohne Anmeldung.</p>
+      </div>
+      <form id="loadForm" class="glass panel">
+        <label for="linkInput" class="sr">Spotify-Playlist-Link</label>
+        <div class="field">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+          <input id="linkInput" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Spotify-Playlist-Link" required>
+          <button id="pasteBtn" class="chip" type="button">Einfügen</button>
+        </div>
+        <button id="loadBtn" class="solid" type="submit">
+          Songs suchen
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
+        </button>
       </form>
-      <p class="hint">In Spotify: Playlist → ⋯ → Teilen → Link kopieren. Die Playlist muss öffentlich sein.</p>
+      <ul id="recent" class="recent" aria-label="Zuletzt umgewandelt"></ul>
     </section>
 
-    <section id="resultCard" class="card" hidden>
-      <div class="result-head">
-        <h2><span class="step">2</span> <span id="plName">Treffer</span></h2>
-        <button id="stopBtn" class="ghost" type="button" hidden>Stopp</button>
+    <section id="run" class="glass sheet" hidden>
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="count" aria-live="polite">
+        <div class="count-big"><span id="foundN">0</span><span id="totalN" class="dim"></span></div>
+        <span id="statusText" class="dim"></span>
       </div>
-      <div class="progress"><div id="progressBar"></div></div>
-      <p id="status" class="status" aria-live="polite"></p>
-      <div class="filters">
-        <span id="summary"></span>
-        <label class="toggle"><input id="onlyProblems" type="checkbox"> nur unsichere / fehlende</label>
-      </div>
+      <h2 id="doneTitle" class="done-title" hidden></h2>
+      <p id="doneText" class="dim done-text" hidden></p>
+
+      <nav id="filter" class="seg glass" aria-label="Filter">
+        <button type="button" data-filter="all" aria-pressed="true">Alle</button>
+        <button type="button" data-filter="unsure" aria-pressed="false">Unsicher <span id="nUnsure"></span></button>
+        <button type="button" data-filter="missing" aria-pressed="false">Fehlt <span id="nMissing"></span></button>
+      </nav>
+
+      <details id="howto" class="glass howto" hidden>
+        <summary>So speicherst du’s
+          <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </summary>
+        <ol>
+          <li>Unten auf <b>In YouTube Music öffnen</b> tippen. Der Name der Playlist wird dabei kopiert.</li>
+          <li>Player hochziehen, Reiter <b>Als Nächstes</b>.</li>
+          <li><b>Speichern</b> → <b>Neue Playlist</b>, Namen einfügen.</li>
+          <li id="howtoParts" hidden>Bei mehreren Teilen die weiteren in <b>dieselbe</b> Playlist speichern.</li>
+        </ol>
+      </details>
+
       <ol id="tracks" class="tracks"></ol>
-    </section>
-
-    <section id="saveCard" class="card" hidden>
-      <h2><span class="step">3</span> In YouTube Music speichern</h2>
-      <ol class="howto">
-        <li>Teil öffnen – am Handy startet die YouTube-Music-App, sonst der Browser. Du musst dort angemeldet sein.</li>
-        <li>Die Songs laufen als Warteschlange. Tippe in der Warteschlange („Als Nächstes“) auf <b>Speichern</b> und lege eine neue Playlist an.</li>
-        <li id="multiHint" hidden>Bei mehreren Teilen die weiteren Teile genauso öffnen und in <b>dieselbe</b> Playlist speichern.</li>
-      </ol>
-      <label class="field">Vorschlag für den Namen
-        <span class="row"><input id="nameInput" type="text" readonly><button id="copyNameBtn" class="ghost" type="button">Kopieren</button></span>
-      </label>
-      <button id="makeLinksBtn" class="primary wide" type="button">Links erstellen</button>
-      <div id="parts" class="parts"></div>
-      <p class="hint">Klappt das Speichern nicht? <button id="copyListBtn" class="linkish" type="button">Songliste mit Links kopieren</button></p>
+      <p id="emptyNote" class="dim empty" hidden>Nichts in dieser Ansicht.</p>
+      <div class="sheet-foot">
+        <button id="copyListBtn" class="quiet" type="button">Songliste kopieren</button>
+      </div>
     </section>
   </main>
 
-  <footer class="foot">
-    <a href="https://github.com/biolehrer/playlist-converter" target="_blank" rel="noopener">Quellcode</a>
-    · Inoffiziell, nicht mit Spotify oder YouTube verbunden.
-  </footer>
+  <div id="dropHost" class="drop-host"></div>
+  <div id="toast" class="glass toast" role="status" hidden></div>
+
+  <div id="scrim" class="scrim" hidden></div>
+  <div id="genie" class="genie" hidden aria-hidden="true"></div>
+  <div id="altWin" class="glass altwin" role="dialog" aria-modal="true" aria-labelledby="altTitle" hidden></div>
 </body>
 </html>
